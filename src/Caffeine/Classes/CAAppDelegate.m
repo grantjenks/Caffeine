@@ -36,7 +36,7 @@
                                                                                         forKey:@"CASuppressLaunchMessage"]];
     
     preferencesWindowController = [[CAPreferencesWindowController alloc] init];
-    lidModeItem = [[NSMenuItem alloc] initWithTitle:@"Keep awake with lid closed (AC only)" action:@selector(toggleLidMode:) keyEquivalent:@""];
+    lidModeItem = [[NSMenuItem alloc] initWithTitle:@"Keep awake with lid closed" action:@selector(toggleLidMode:) keyEquivalent:@""];
     lidModeItem.target = self;
     [menu insertItem:lidModeItem atIndex:MAX(0, menu.numberOfItems - 2)];
     if (isActive) [self startLidMode];
@@ -213,7 +213,7 @@
 
 - (void)menuNeedsUpdate:(NSMenu *)m
 {
-    lidModeItem.toolTip = @"Preview: requires administrator approval when activated. On battery, lid sleep remains normal.";
+    lidModeItem.toolTip = @"Requires administrator approval when activated. Normal sleep resumes at 10% battery.";
     lidModeItem.state = [[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"] ? NSControlStateValueOn : NSControlStateValueOff;
     if(isActive)
     {
@@ -295,14 +295,18 @@
     NSString *script = [NSString stringWithFormat:
         @"app=%d; lease=%d; owned=0; "
         "alive() { test \"$(/bin/ps -o ppid= -p \"$lease\" | /usr/bin/tr -d ' ')\" = \"$app\" && /bin/kill -0 \"$app\" 2>/dev/null; }; "
-        "ac() { /usr/bin/pmset -g batt | /usr/bin/grep -q \"AC Power\"; }; "
-        "disabled() { /usr/bin/pmset -g | /usr/bin/grep -Eq '^[[:space:]]*SleepDisabled[[:space:]]+1([[:space:]]|$)'; }; "
+        "allowed() { power=$(/usr/bin/pmset -g batt) || return 1; "
+        "if printf '%%s' \"$power\" | /usr/bin/grep -q 'AC Power'; then return 0; fi; "
+        "battery=$(printf '%%s' \"$power\" | /usr/bin/grep -oE '[0-9]+%%' | /usr/bin/head -1 | /usr/bin/tr -d '%%'); "
+        "test -n \"$battery\" && test \"$battery\" -gt 10; }; "
+        "sleep_state() { value=$(/usr/sbin/ioreg -r -n IOPMrootDomain -d 1 | /usr/bin/grep -E '\"SleepDisabled\" = '); "
+        "case \"$value\" in *'= Yes'|*'= true'|*'= 1') echo 1;; *'= No'|*'= false'|*'= 0') echo 0;; *) echo unknown;; esac; }; "
         "restore() { if test \"$owned\" = 1; then /usr/bin/pmset -a disablesleep 0 && owned=0; fi; }; "
         "trap 'restore' EXIT; trap 'exit 1' HUP INT TERM; "
         "if ! alive; then exit 0; fi; "
-        "if disabled; then echo 'Sleep is already disabled by another setting; refusing to override it.' >&2; exit 1; fi; "
+        "if test \"$(sleep_state)\" != 0; then echo 'Sleep is already disabled by another setting; refusing to override it.' >&2; exit 1; fi; "
         "while alive; do "
-        "if ac; then if test \"$owned\" = 0; then if disabled; then exit 1; fi; owned=1; /usr/bin/pmset -a disablesleep 1 || exit 1; fi; "
+        "if allowed; then state=$(sleep_state); if test \"$state\" = unknown; then exit 1; fi; if test \"$owned\" = 0; then if test \"$state\" != 0; then exit 1; fi; owned=1; fi; if test \"$state\" = 0; then /usr/bin/pmset -a disablesleep 1 || exit 1; fi; "
         "else restore || exit 1; fi; /bin/sleep 2; done; restore",
         getpid(), lease.processIdentifier];
     // Pass separately as argv, not interpolated into AppleScript syntax.

@@ -12,7 +12,7 @@ class WatchdogTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             state = d/'state'; state.write_text('0')
-            power = d/'power'; power.write_text('AC Power')
+            power = d/'power'; power.write_text('AC Power 100%')
             log = d/'log'; log.write_text('')
             mock = d/'pmset'
             mock.write_text(f"""#!/bin/sh
@@ -25,6 +25,11 @@ case "$*" in
 esac
 """)
             mock.chmod(0o755)
+            ioreg = d/'ioreg'
+            ioreg.write_text(f'''#!/bin/sh
+if test "$(cat {state})" = 1; then echo '"SleepDisabled" = Yes'; else echo '"SleepDisabled" = No'; fi
+''')
+            ioreg.chmod(0o755)
             def wait_state(expected):
                 for _ in range(100):
                     if state.read_text().strip() == expected: return
@@ -34,20 +39,25 @@ esac
                 lease = subprocess.Popen(['/bin/sleep','60'])
                 script = (script_text().replace('%d',str(os.getpid()),1)
                          .replace('%d',str(lease.pid),1)
+                         .replace('%%','%')
                          .replace('/usr/bin/pmset',str(mock))
+                         .replace('/usr/sbin/ioreg',str(ioreg))
                          .replace('/bin/sleep 2','/bin/sleep 0.05'))
                 proc = subprocess.Popen(['/bin/sh','-c',script],stderr=subprocess.PIPE)
                 return lease,proc
             lease,proc = start()
             try:
                 wait_state('1')
-                power.write_text('Battery Power'); wait_state('0')
+                power.write_text('Battery Power 50%')
+                # Simulate macOS clearing the override during unplugging.
+                state.write_text('0'); wait_state('1')
+                power.write_text('Battery Power 10%'); wait_state('0')
                 power.write_text('AC Power'); wait_state('1')
                 lease.terminate(); lease.wait()
                 _, err = proc.communicate(timeout=3)
                 self.assertEqual(proc.returncode,0,err)
                 wait_state('0')
-                self.assertEqual(log.read_text().split(),['1','0','1','0'])
+                self.assertEqual(log.read_text().split(),['1','1','0','1','0'])
             finally:
                 if lease.poll() is None: lease.terminate(); lease.wait()
                 if proc.poll() is None: proc.terminate(); proc.communicate(timeout=3)
