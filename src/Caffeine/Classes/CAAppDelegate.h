@@ -30,7 +30,7 @@
     IBOutlet NSMenuItem *infoSeparatorItem;
     
     CAPreferencesWindowController *preferencesWindowController;
-    NSTask *lidLease;
+    int lidSocket;
     NSTask *lidAuthorization;
     NSMenuItem *lidModeItem;
 }

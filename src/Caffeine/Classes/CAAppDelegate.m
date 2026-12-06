@@ -9,6 +9,12 @@
 #import "CAAppDelegate.h"
 
 #import "CAPreferencesWindowController.h"
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#import <CommonCrypto/CommonDigest.h>
 
 @implementation CAAppDelegate
 
@@ -53,6 +59,7 @@
 
 - (void)awakeFromNib
 {
+    lidSocket = -1;
     statusItemMenuIcon = [NSImage imageNamed:@"inactive"];
     statusItemMenuIcon.template = YES;
     statusItemMenuIconActive= [NSImage imageNamed:@"active"];
@@ -195,6 +202,15 @@
 
 - (void)timer:(NSTimer*)timer
 {
+    if (lidSocket >= 0) {
+        char byte;
+        ssize_t rc = recv(lidSocket, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (rc >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            [self stopLidMode];
+            [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"CALidClosed"];
+            [self showLidError:@"The sleep helper disconnected. Normal sleep has been restored or is being repaired."];
+        }
+    }
     if(isActive && userSessionIsActive)
     {
         if (sleepAssertionID)
@@ -213,7 +229,7 @@
 
 - (void)menuNeedsUpdate:(NSMenu *)m
 {
-    lidModeItem.toolTip = @"Requires administrator approval when activated. Normal sleep resumes at 10% battery.";
+    lidModeItem.toolTip = @"One-time administrator approval. Normal sleep resumes at 10% battery.";
     lidModeItem.state = [[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"] ? NSControlStateValueOn : NSControlStateValueOff;
     if(isActive)
     {
@@ -275,46 +291,79 @@
     if (enabled) [self startLidMode]; else [self stopLidMode];
 }
 
+- (BOOL)connectLidHelper
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    struct sockaddr_un address = {0};
+    address.sun_family = AF_UNIX;
+    strlcpy(address.sun_path, "/var/run/com.grantjenks.caffeine-lid-preview.sock", sizeof(address.sun_path));
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        close(fd);
+        return NO;
+    }
+    uid_t uid;
+    gid_t gid;
+    if (getpeereid(fd, &uid, &gid) != 0 || uid != 0) {
+        close(fd);
+        return NO;
+    }
+    lidSocket = fd;
+    return YES;
+}
+
+- (NSString *)sha256OfFile:(NSString *)path
+{
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data || data.length > UINT32_MAX) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hash = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hash appendFormat:@"%02x", digest[i]];
+    return hash;
+}
+
 - (void)startLidMode
 {
     if (!lidModeItem || !isActive || !userSessionIsActive ||
         ![[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"] ||
-        lidLease || lidAuthorization) return;
-
-    // The privileged watchdog accepts only numeric PIDs, follows an unprivileged
-    // child lease and restores sleep when the app exits, crashes or is deactivated.
-    NSTask *lease = [[NSTask alloc] init];
-    lease.executableURL = [NSURL fileURLWithPath:@"/bin/sleep"];
-    lease.arguments = @[@"2147483647"];
-    NSError *error = nil;
-    if (![lease launchAndReturnError:&error]) {
-        [self showLidError:error.localizedDescription];
+        lidSocket >= 0 || lidAuthorization) return;
+    if ([self connectLidHelper]) return;
+    // The locally built app has no Developer ID identity. Install a narrow,
+    // root-owned launchd helper once via the system authorization dialog.
+    // No sudoers rule, no arbitrary command interface, no user-writable daemon.
+    NSString *base = @"/Applications/Caffeine.app/Contents/Resources";
+    NSString *helper = [base stringByAppendingPathComponent:@"CaffeineLidHelper"];
+    NSString *plist = [base stringByAppendingPathComponent:@"CaffeineLidHelper.plist"];
+    NSString *helperHash = [self sha256OfFile:helper];
+    NSString *plistHash = [self sha256OfFile:plist];
+    if (!helperHash || !plistHash) {
+        [self showLidError:@"The bundled helper is missing. Please reinstall the local Caffeine build."];
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"CALidClosed"];
         return;
     }
-    lidLease = lease;
-    NSString *script = [NSString stringWithFormat:
-        @"app=%d; lease=%d; owned=0; "
-        "alive() { test \"$(/bin/ps -o ppid= -p \"$lease\" | /usr/bin/tr -d ' ')\" = \"$app\" && /bin/kill -0 \"$app\" 2>/dev/null; }; "
-        "allowed() { power=$(/usr/bin/pmset -g batt) || return 1; "
-        "if printf '%%s' \"$power\" | /usr/bin/grep -q 'AC Power'; then return 0; fi; "
-        "battery=$(printf '%%s' \"$power\" | /usr/bin/grep -oE '[0-9]+%%' | /usr/bin/head -1 | /usr/bin/tr -d '%%'); "
-        "test -n \"$battery\" && test \"$battery\" -gt 10; }; "
-        "sleep_state() { value=$(/usr/sbin/ioreg -r -n IOPMrootDomain -d 1 | /usr/bin/grep -E '\"SleepDisabled\" = '); "
-        "case \"$value\" in *'= Yes'|*'= true'|*'= 1') echo 1;; *'= No'|*'= false'|*'= 0') echo 0;; *) echo unknown;; esac; }; "
-        "restore() { if test \"$owned\" = 1; then /usr/bin/pmset -a disablesleep 0 && owned=0; fi; }; "
-        "trap 'restore' EXIT; trap 'exit 1' HUP INT TERM; "
-        "if ! alive; then exit 0; fi; "
-        "if test \"$(sleep_state)\" != 0; then echo 'Sleep is already disabled by another setting; refusing to override it.' >&2; exit 1; fi; "
-        "while alive; do "
-        "if allowed; then state=$(sleep_state); if test \"$state\" = unknown; then exit 1; fi; if test \"$owned\" = 0; then if test \"$state\" != 0; then exit 1; fi; owned=1; fi; if test \"$state\" = 0; then /usr/bin/pmset -a disablesleep 1 || exit 1; fi; "
-        "else restore || exit 1; fi; /bin/sleep 2; done; restore",
-        getpid(), lease.processIdentifier];
-    // Pass separately as argv, not interpolated into AppleScript syntax.
+    NSString *command = [NSString stringWithFormat:
+        @"set -eu; PATH=/usr/bin:/bin:/usr/sbin:/sbin; "
+        "label=com.grantjenks.caffeine-lid-preview; "
+        "dest=/Library/PrivilegedHelperTools/$label; config=/Library/LaunchDaemons/$label.plist; "
+        "stage=$(/usr/bin/mktemp -d /var/db/caffeine-install.XXXXXX); "
+        "trap '/bin/rm -rf \"$stage\"' EXIT; "
+        "/usr/bin/install -m 755 '%@' \"$stage/helper\"; "
+        "/usr/bin/install -m 644 '%@' \"$stage/daemon.plist\"; "
+        "test \"$(/usr/bin/shasum -a 256 \"$stage/helper\" | /usr/bin/awk '{print $1}')\" = %@; "
+        "test \"$(/usr/bin/shasum -a 256 \"$stage/daemon.plist\" | /usr/bin/awk '{print $1}')\" = %@; "
+        "/usr/bin/plutil -lint \"$stage/daemon.plist\" >/dev/null; "
+        "/bin/launchctl bootout system/$label 2>/dev/null || true; "
+        "/usr/bin/install -o root -g wheel -m 755 \"$stage/helper\" \"$dest\"; "
+        "/usr/bin/install -o root -g wheel -m 644 \"$stage/daemon.plist\" \"$config\"; "
+        "/bin/launchctl enable system/$label; /bin/launchctl bootstrap system \"$config\"",
+        helper, plist, helperHash, plistHash];
     NSTask *authorization = [[NSTask alloc] init];
     authorization.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
     authorization.arguments = @[@"-e", @"on run argv", @"-e",
-        @"do shell script (item 1 of argv) with administrator privileges",
-        @"-e", @"end run", script];
+        @"do shell script (item 1 of argv) with administrator privileges with prompt \"Caffeine needs one-time permission to install its sleep-only helper.\"",
+        @"-e", @"end run", command];
     NSPipe *errors = [NSPipe pipe];
     authorization.standardError = errors;
     lidAuthorization = authorization;
@@ -325,27 +374,32 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             CAAppDelegate *strongSelf = weakSelf;
             if (!strongSelf) return;
-            BOOL wasRequested = strongSelf->lidLease != nil;
-            [strongSelf stopLidMode];
             strongSelf->lidAuthorization = nil;
-            if (wasRequested && task.terminationStatus != 0) {
+            if (task.terminationStatus == 0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                    if (strongSelf.isActive && [[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"] &&
+                        strongSelf->lidSocket < 0 && ![strongSelf connectLidHelper]) {
+                        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"CALidClosed"];
+                        [strongSelf showLidError:@"The helper was installed but could not be contacted."];
+                    }
+                });
+            } else {
                 [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"CALidClosed"];
-                [strongSelf showLidError:message ?: @"Administrator approval was not granted."];
+                [strongSelf showLidError:message.length ? message : @"Administrator approval was not granted."];
             }
         });
     };
+    NSError *error = nil;
     if (![authorization launchAndReturnError:&error]) {
         lidAuthorization = nil;
-        [self stopLidMode];
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"CALidClosed"];
         [self showLidError:error.localizedDescription];
     }
 }
 
 - (void)stopLidMode
 {
-    // Do not kill the privileged shell; let it observe the ended lease and restore sleep.
-    if (lidLease.running) [lidLease terminate];
-    lidLease = nil;
+    if (lidSocket >= 0) { close(lidSocket); lidSocket = -1; }
 }
 
 - (void)showLidError:(NSString *)message

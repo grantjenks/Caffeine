@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.grantjenks.caffeine-lid-preview</string>
+  <key>ProgramArguments</key><array>
+    <string>/Library/PrivilegedHelperTools/com.grantjenks.caffeine-lid-preview</string>
+    <string>501</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>Sockets</key><dict><key>Listener</key><dict>
+    <key>SockPathName</key><string>/var/run/com.grantjenks.caffeine-lid-preview.sock</string>
+    <key>SockPathMode</key><integer>438</integer>
+  </dict></dict>
+</dict>
+</plist>
