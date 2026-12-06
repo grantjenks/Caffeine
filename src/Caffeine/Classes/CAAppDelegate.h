@@ -9,11 +9,11 @@
 #import <Cocoa/Cocoa.h>
 
 #import <IOKit/pwr_mgt/IOPMLib.h>
-#import <Sparkle/Sparkle.h>
+
 
 @class CAPreferencesWindowController;
 
-@interface CAAppDelegate : NSObject <NSApplicationDelegate, SPUStandardUserDriverDelegate>
+@interface CAAppDelegate : NSObject <NSApplicationDelegate>
 {
     BOOL isActive;
     BOOL userSessionIsActive;
@@ -30,7 +30,9 @@
     IBOutlet NSMenuItem *infoSeparatorItem;
     
     CAPreferencesWindowController *preferencesWindowController;
-    SPUStandardUpdaterController *updaterController;
+    NSTask *lidLease;
+    NSTask *lidAuthorization;
+    NSMenuItem *lidModeItem;
 }
 
 @property (nonatomic, assign, readonly) BOOL isActive;

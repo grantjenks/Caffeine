@@ -36,9 +36,10 @@
                                                                                         forKey:@"CASuppressLaunchMessage"]];
     
     preferencesWindowController = [[CAPreferencesWindowController alloc] init];
-    updaterController = [[SPUStandardUpdaterController alloc] initWithStartingUpdater:YES
-                                                                      updaterDelegate:nil
-                                                                   userDriverDelegate:self];
+    lidModeItem = [[NSMenuItem alloc] initWithTitle:@"Keep awake with lid closed (AC only)" action:@selector(toggleLidMode:) keyEquivalent:@""];
+    lidModeItem.target = self;
+    [menu insertItem:lidModeItem atIndex:MAX(0, menu.numberOfItems - 2)];
+    if (isActive) [self startLidMode];
     
     if(![[NSUserDefaults standardUserDefaults] boolForKey:@"CASuppressLaunchMessage"])
         [self showPreferences:nil];
@@ -99,7 +100,7 @@
     [NSApp activateIgnoringOtherApps:YES];
     
     NSString *credits = @"© 2006 Tomas Franzén \n © 2018 Michael Jones \n © 2022 Dominic Rodemer \n\n Source code: \n https://github.caffeine-app.net";
-    [NSApp orderFrontStandardAboutPanelWithOptions:@{@"Copyright" : credits}];
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{@"Copyright" : credits, @"ApplicationName": @"Caffeine Lid Preview"}];
 }
 
 - (IBAction)showPreferences:(id)sender
@@ -110,7 +111,7 @@
 
 - (IBAction)checkForUpdates:(id)sender
 {
-    [updaterController checkForUpdates:sender];
+    // Local experimental build does not auto-update.
 }
 
 
@@ -145,11 +146,15 @@
     
     isActive = YES;
     statusItem.button.image = statusItemMenuIconActive;
+    [self timer:nil];
+    [self startLidMode];
 }
 
 - (void)deactivate
 {
     isActive = NO;
+    [self stopLidMode];
+    if (sleepAssertionID) { IOPMAssertionRelease(sleepAssertionID); sleepAssertionID = 0; }
     
     if(timeoutTimer)
         [timeoutTimer invalidate];
@@ -208,6 +213,8 @@
 
 - (void)menuNeedsUpdate:(NSMenu *)m
 {
+    lidModeItem.toolTip = @"Preview: requires administrator approval when activated. On battery, lid sleep remains normal.";
+    lidModeItem.state = [[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"] ? NSControlStateValueOn : NSControlStateValueOff;
     if(isActive)
     {
         [infoMenuItem setHidden:NO];
@@ -242,11 +249,13 @@
 - (void)workspaceSessionDidResignActiveNotification:(NSNotification *)notification
 {
     userSessionIsActive = NO;
+    [self stopLidMode];
 }
 
 - (void)workspaceSessionDidBecomeActiveNotification:(NSNotification *)notification
 {
     userSessionIsActive = YES;
+    [self startLidMode];
 }
 
 - (void)workspaceWillSleepNotification:(NSNotification *)notification
@@ -257,11 +266,95 @@
 
 
 
-#pragma mark SPUStandardUserDriverDelegate
-#pragma mark ---
-- (BOOL)supportsGentleScheduledUpdateReminders
+#pragma mark Lid-closed mode
+
+- (void)toggleLidMode:(id)sender
 {
-    return YES;
+    BOOL enabled = ![[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"];
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"CALidClosed"];
+    if (enabled) [self startLidMode]; else [self stopLidMode];
+}
+
+- (void)startLidMode
+{
+    if (!lidModeItem || !isActive || !userSessionIsActive ||
+        ![[NSUserDefaults standardUserDefaults] boolForKey:@"CALidClosed"] ||
+        lidLease || lidAuthorization) return;
+
+    // The privileged watchdog accepts only numeric PIDs, follows an unprivileged
+    // child lease and restores sleep when the app exits, crashes or is deactivated.
+    NSTask *lease = [[NSTask alloc] init];
+    lease.executableURL = [NSURL fileURLWithPath:@"/bin/sleep"];
+    lease.arguments = @[@"2147483647"];
+    NSError *error = nil;
+    if (![lease launchAndReturnError:&error]) {
+        [self showLidError:error.localizedDescription];
+        return;
+    }
+    lidLease = lease;
+    NSString *script = [NSString stringWithFormat:
+        @"app=%d; lease=%d; owned=0; "
+        "alive() { test \"$(/bin/ps -o ppid= -p \"$lease\" | /usr/bin/tr -d ' ')\" = \"$app\" && /bin/kill -0 \"$app\" 2>/dev/null; }; "
+        "ac() { /usr/bin/pmset -g batt | /usr/bin/grep -q \"AC Power\"; }; "
+        "disabled() { /usr/bin/pmset -g | /usr/bin/grep -Eq '^[[:space:]]*SleepDisabled[[:space:]]+1([[:space:]]|$)'; }; "
+        "restore() { if test \"$owned\" = 1; then /usr/bin/pmset -a disablesleep 0 && owned=0; fi; }; "
+        "trap 'restore' EXIT; trap 'exit 1' HUP INT TERM; "
+        "if ! alive; then exit 0; fi; "
+        "if disabled; then echo 'Sleep is already disabled by another setting; refusing to override it.' >&2; exit 1; fi; "
+        "while alive; do "
+        "if ac; then if test \"$owned\" = 0; then if disabled; then exit 1; fi; owned=1; /usr/bin/pmset -a disablesleep 1 || exit 1; fi; "
+        "else restore || exit 1; fi; /bin/sleep 2; done; restore",
+        getpid(), lease.processIdentifier];
+    // Pass separately as argv, not interpolated into AppleScript syntax.
+    NSTask *authorization = [[NSTask alloc] init];
+    authorization.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    authorization.arguments = @[@"-e", @"on run argv", @"-e",
+        @"do shell script (item 1 of argv) with administrator privileges",
+        @"-e", @"end run", script];
+    NSPipe *errors = [NSPipe pipe];
+    authorization.standardError = errors;
+    lidAuthorization = authorization;
+    __weak CAAppDelegate *weakSelf = self;
+    authorization.terminationHandler = ^(NSTask *task) {
+        NSData *data = [[errors fileHandleForReading] readDataToEndOfFile];
+        NSString *message = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CAAppDelegate *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            BOOL wasRequested = strongSelf->lidLease != nil;
+            [strongSelf stopLidMode];
+            strongSelf->lidAuthorization = nil;
+            if (wasRequested && task.terminationStatus != 0) {
+                [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"CALidClosed"];
+                [strongSelf showLidError:message ?: @"Administrator approval was not granted."];
+            }
+        });
+    };
+    if (![authorization launchAndReturnError:&error]) {
+        lidAuthorization = nil;
+        [self stopLidMode];
+        [self showLidError:error.localizedDescription];
+    }
+}
+
+- (void)stopLidMode
+{
+    // Do not kill the privileged shell; let it observe the ended lease and restore sleep.
+    if (lidLease.running) [lidLease terminate];
+    lidLease = nil;
+}
+
+- (void)showLidError:(NSString *)message
+{
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"Lid-closed mode unavailable";
+    alert.informativeText = message ?: @"Caffeine continues to prevent idle sleep normally.";
+    [alert runModal];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification
+{
+    [self deactivate];
 }
 
 @end

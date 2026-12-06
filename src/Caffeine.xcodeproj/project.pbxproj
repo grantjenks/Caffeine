@@ -13,8 +13,6 @@
 		F287BAAA287E833F00299CC0 /* CAPreferencesWindowController.strings in Resources */ = {isa = PBXBuildFile; fileRef = F287BAA4287E833F00299CC0 /* CAPreferencesWindowController.strings */; };
 		F287BAAB287E833F00299CC0 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = F287BAA6287E833F00299CC0 /* Localizable.strings */; };
 		F287BAAC287E833F00299CC0 /* MainMenu.strings in Resources */ = {isa = PBXBuildFile; fileRef = F287BAA8287E833F00299CC0 /* MainMenu.strings */; };
-		F29C792B2BCA4F0900EE2757 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F29C79292BCA4DCC00EE2757 /* Sparkle.framework */; };
-		F29C792C2BCA4F0900EE2757 /* Sparkle.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F29C79292BCA4DCC00EE2757 /* Sparkle.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		F2E26BFC280B072000B6F9B2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F2E26BFB280B072000B6F9B2 /* Assets.xcassets */; };
 		F2E26BFF280B072000B6F9B2 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = F2E26BFD280B072000B6F9B2 /* MainMenu.xib */; };
 		F2E26C01280B072000B6F9B2 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = F2E26C00280B072000B6F9B2 /* main.m */; };
@@ -32,7 +30,6 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
-				F29C792C2BCA4F0900EE2757 /* Sparkle.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -80,7 +77,6 @@
 		F287BAD028886C5A00299CC0 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/CAPreferencesWindowController.strings; sourceTree = "<group>"; };
 		F287BAD128886C5A00299CC0 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		F287BAD228886C5A00299CC0 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/MainMenu.strings; sourceTree = "<group>"; };
-		F29C79292BCA4DCC00EE2757 /* Sparkle.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Sparkle.framework; path = ../sparkle/framework/Sparkle.framework; sourceTree = "<group>"; };
 		F2E26BF5280B072000B6F9B2 /* Caffeine.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Caffeine.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F2E26BFB280B072000B6F9B2 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F2E26BFE280B072000B6F9B2 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.xib; name = Base; path = Base.lproj/MainMenu.xib; sourceTree = "<group>"; };
@@ -101,7 +97,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				F22DBAB1285DFE1C0058AF1F /* IOKit.framework in Frameworks */,
-				F29C792B2BCA4F0900EE2757 /* Sparkle.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -129,7 +124,6 @@
 		F29C79282BCA4DBD00EE2757 /* Sparkle */ = {
 			isa = PBXGroup;
 			children = (
-				F29C79292BCA4DCC00EE2757 /* Sparkle.framework */,
 			);
 			name = Sparkle;
 			sourceTree = "<group>";
@@ -514,7 +508,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 11.0;
 				MARKETING_VERSION = 1.4.3;
-				PRODUCT_BUNDLE_IDENTIFIER = net.domzilla.caffeine;
+				PRODUCT_BUNDLE_IDENTIFIER = com.grantjenks.caffeine-lid-preview;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -546,7 +540,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 11.0;
 				MARKETING_VERSION = 1.4.3;
-				PRODUCT_BUNDLE_IDENTIFIER = net.domzilla.caffeine;
+				PRODUCT_BUNDLE_IDENTIFIER = com.grantjenks.caffeine-lid-preview;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
